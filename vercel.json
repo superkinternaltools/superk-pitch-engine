@@ -1,0 +1,3 @@
+{
+  "rewrites": [{ "source": "/((?!sw.js|superk-logo.jpg|assets/).*)", "destination": "/index.html" }]
+}
