@@ -152,7 +152,7 @@ function CalcEditor({ cfg, setCfg, onSave }) {
   const vars = { ...Object.fromEntries((cfg.figures || []).map((f) => [f.id, f.value])), ...Object.fromEntries((cfg.inputs || []).map((i) => [i.id, i.default])) };
   return (
     <div className="col" style={{ gap: 16 }}>
-      <div className="muted small">The calculator only uses numbers and formulas you enter here. Formulas can use the ids of inputs and figures with + - * / and brackets, for example <code>daily*30*margin/100-cost</code>.</div>
+      <div className="muted small">The calculator only uses numbers and formulas you enter here. Formulas can use the ids of inputs and figures with + - * / and brackets, plus <code>min(a,b)</code>, <code>max(a,b)</code>, <code>if(a&gt;b,x,y)</code>, for example <code>max(0,daily*30*margin/100-cost)</code>. Give an input a min and max in the saved config to show it as a slider.</div>
       <Section title="Inputs the prospect fills in">
         {(cfg.inputs || []).map((x, i) => (
           <div key={i} className="row wrap">

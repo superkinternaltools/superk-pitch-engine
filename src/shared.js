@@ -48,22 +48,39 @@ export function why(snap, answers, blockId, lang) {
 
 // Safe formula evaluation: numbers, names, + - * / and brackets only.
 export function evalFormula(src, vars) {
-  const t = String(src).match(/\s*([A-Za-z_][A-Za-z0-9_]*|\d+\.?\d*|\.\d+|[-+*/()])/g);
-  if (!t || t.join("").replace(/\s/g, "") !== String(src).replace(/\s/g, "")) return NaN;
+  // Safe evaluator: numbers, ids, + - * / ( ), comparisons (< > <= >= ==) and min(), max(), if(cond,a,b).
+  const text = String(src);
+  const t = text.match(/\s*([A-Za-z_][A-Za-z0-9_]*|\d+\.?\d*|\.\d+|<=|>=|==|[-+*/()<>,])/g);
+  if (!t || t.join("").replace(/\s/g, "") !== text.replace(/\s/g, "")) return NaN;
   const tok = t.map((x) => x.trim());
   let i = 0;
+  const cmp = () => { let v = expr(); const o = tok[i]; if (["<", ">", "<=", ">=", "=="].includes(o)) { i++; const r = expr(); return (o === "<" ? v < r : o === ">" ? v > r : o === "<=" ? v <= r : o === ">=" ? v >= r : v === r) ? 1 : 0; } return v; };
   const expr = () => { let v = term(); while (tok[i] === "+" || tok[i] === "-") { const op = tok[i++]; const r = term(); v = op === "+" ? v + r : v - r; } return v; };
   const term = () => { let v = unary(); while (tok[i] === "*" || tok[i] === "/") { const op = tok[i++]; const r = unary(); v = op === "*" ? v * r : v / r; } return v; };
   const unary = () => { if (tok[i] === "-") { i++; return -unary(); } if (tok[i] === "+") { i++; return unary(); } return atom(); };
+  const args = () => { const a = []; i++; /* ( */ if (tok[i] === ")") { i++; return a; } for (;;) { a.push(cmp()); if (tok[i] === ",") { i++; continue; } if (tok[i] === ")") { i++; return a; } throw new Error("bad"); } };
   const atom = () => {
     const x = tok[i++];
-    if (x === "(") { const v = expr(); i++; return v; }
+    if (x === "(") { const v = cmp(); if (tok[i++] !== ")") throw new Error("bad"); return v; }
     if (/^[0-9.]/.test(x)) return parseFloat(x);
+    if (x === "min" || x === "max" || x === "if") {
+      if (tok[i] !== "(") return NaN;
+      const a = args();
+      if (x === "if") return a.length === 3 ? (a[0] ? a[1] : a[2]) : NaN;
+      return a.length ? Math[x](...a) : NaN;
+    }
     if (x && x in vars) return Number(vars[x]) || 0;
     return NaN;
   };
-  try { const v = expr(); return i === tok.length ? v : NaN; } catch { return NaN; }
+  try { const v = cmp(); return i === tok.length ? v : NaN; } catch { return NaN; }
 }
+export const fmtInr = (n) => {
+  if (!Number.isFinite(n)) return "–";
+  const s = n < 0 ? "-" : "", a = Math.abs(Math.round(n));
+  if (a >= 1e7) return s + "₹" + (a / 1e7).toFixed(2) + " Cr";
+  if (a >= 1e5) return s + "₹" + (a / 1e5).toFixed(2) + " L";
+  return s + "₹" + a.toLocaleString("en-IN");
+};
 export const fmtNum = (n) => (Number.isFinite(n) ? new Intl.NumberFormat("en-IN", { maximumFractionDigits: 1 }).format(n) : "–");
 export const fmtMins = (s) => (s >= 60 ? Math.round(s / 60) + " min" : s + " s");
 export const rid = () => "o" + Math.random().toString(36).slice(2, 8);

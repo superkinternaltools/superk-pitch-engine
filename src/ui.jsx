@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback } from "react";
 import { NavLink, Link, useNavigate } from "react-router-dom";
 import { setSession, getUser } from "./api.js";
-import { tr, evalFormula, fmtNum, slidesFor } from "./shared.js";
+import { tr, evalFormula, fmtNum, fmtInr, slidesFor } from "./shared.js";
 
 export const LOGO = "/superk-logo.jpg";
 
@@ -86,15 +86,22 @@ export function Calculator({ block, lang }) {
     <div className="col" style={{ gap: 14 }}>
       <h2 style={{ fontSize: 22 }}>{block.name}</h2>
       {(cfg.inputs || []).map((i) => (
-        <label key={i.id} className="field">{tr(i.label, lang)}{i.unit ? ` (${i.unit})` : ""}
-          <input inputMode="decimal" value={vals[i.id]} placeholder="0" onChange={(e) => setVals({ ...vals, [i.id]: e.target.value.replace(/[^0-9.]/g, "") })} style={{ height: 52, fontSize: 18 }} />
-        </label>
+        i.max != null && i.min != null ? (
+          <label key={i.id} className="field">
+            <span className="row" style={{ justifyContent: "space-between" }}>{tr(i.label, lang)}<b>{i.unit === "₹" ? fmtInr(Number(vals[i.id])) : fmtNum(Number(vals[i.id]))}{i.unit && i.unit !== "₹" ? " " + i.unit : ""}</b></span>
+            <input type="range" min={i.min} max={i.max} step={i.step || 1} value={vals[i.id] === "" ? i.min : vals[i.id]} onChange={(e) => setVals({ ...vals, [i.id]: e.target.value })} style={{ width: "100%" }} />
+          </label>
+        ) : (
+          <label key={i.id} className="field">{tr(i.label, lang)}{i.unit ? ` (${i.unit})` : ""}
+            <input inputMode="decimal" value={vals[i.id]} placeholder="0" onChange={(e) => setVals({ ...vals, [i.id]: e.target.value.replace(/[^0-9.]/g, "") })} style={{ height: 52, fontSize: 18 }} />
+          </label>
+        )
       ))}
       <div className="grid2">
         {(cfg.outputs || []).map((o) => (
           <div key={o.id} style={{ padding: 14, borderRadius: 12, background: "#F0FDFA" }}>
             <div className="xs" style={{ color: "#374151" }}>{tr(o.label, lang)}</div>
-            <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>{o.unit === "₹" ? "₹" : ""}{fmtNum(evalFormula(o.formula, vars))}{o.unit && o.unit !== "₹" ? " " + o.unit : ""}</div>
+            <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>{o.unit === "₹" ? fmtInr(evalFormula(o.formula, vars)) : fmtNum(evalFormula(o.formula, vars))}{o.unit && o.unit !== "₹" ? " " + o.unit : ""}</div>
           </div>
         ))}
       </div>
