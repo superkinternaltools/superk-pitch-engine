@@ -158,7 +158,7 @@ export default function Prospect() {
       <div className={"phone " + (lang === "te" ? "te" : "")}>{head}{offlineBar}
         <div className="phone-body">
           <div className="small" style={{ fontWeight: 700, color: "var(--teal-dark)" }}>{block?.name}{block?.kind === "slides" && slides.length > 1 ? ` · ${idx + 1} / ${slides.length}` : ""}</div>
-          <BlockView block={block} lang={lang} slideIdx={idx} playing={local ? undefined : state.videoPlaying} controls={!!local || !!browseOK} />
+          <BlockView block={block} lang={lang} slideIdx={idx} playing={local ? undefined : state.videoPlaying} controls={!!local || !!browseOK} calcProps={block?.kind === "calculator" ? (local ? { initial: state.calc?.[block.id] } : { calc: state.calc?.[block.id] || {} }) : undefined} />
           {block?.kind === "slides" && <div className="small muted">{browseOK ? "" : ""}</div>}
           {browseOK && (
             <div className="row">

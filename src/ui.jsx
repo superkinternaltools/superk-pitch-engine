@@ -77,23 +77,31 @@ export function Thumb({ slide }) {
 }
 
 // Calculator block: works only from figures and formulas the admin entered.
-export function Calculator({ block, lang }) {
+// calc = shared values {inputs, figures} (from the ASM's session). With onCalc it is editable; without it, read-only.
+// editFigures lets the ASM change the store figures for this meeting; the prospect never sees that panel.
+export function Calculator({ block, lang, calc, onCalc, editFigures, initial }) {
   const cfg = block.config || {};
-  const [vals, setVals] = useState(() => Object.fromEntries((cfg.inputs || []).map((i) => [i.id, i.default ?? ""])));
-  const vars = { ...Object.fromEntries((cfg.figures || []).map((f) => [f.id, f.value])), ...vals };
-  const figuresMissing = (cfg.figures || []).length > 0 && (cfg.figures || []).every((f) => !Number(f.value));
+  const [own, setOwn] = useState(initial || {});
+  const shared = calc !== undefined ? calc || {} : own;
+  const readOnly = calc !== undefined && !onCalc;
+  const put = (kind, id, v) => { const nx = { ...shared, [kind]: { ...(shared[kind] || {}), [id]: v } }; if (onCalc) onCalc(nx); else setOwn(nx); };
+  const reset = () => { if (onCalc) onCalc({}); else setOwn({}); };
+  const inV = (i) => shared.inputs?.[i.id] ?? i.default ?? "";
+  const fgV = (f) => shared.figures?.[f.id] ?? f.value;
+  const vars = { ...Object.fromEntries((cfg.figures || []).map((f) => [f.id, fgV(f)])), ...Object.fromEntries((cfg.inputs || []).map((i) => [i.id, inV(i)])) };
+  const figuresMissing = (cfg.figures || []).length > 0 && (cfg.figures || []).every((f) => !Number(fgV(f)));
   return (
     <div className="col" style={{ gap: 14 }}>
       <h2 style={{ fontSize: 22 }}>{block.name}</h2>
       {(cfg.inputs || []).map((i) => (
         i.max != null && i.min != null ? (
           <label key={i.id} className="field">
-            <span className="row" style={{ justifyContent: "space-between" }}>{tr(i.label, lang)}<b>{i.unit === "₹" ? fmtInr(Number(vals[i.id])) : fmtNum(Number(vals[i.id]))}{i.unit && i.unit !== "₹" ? " " + i.unit : ""}</b></span>
-            <input type="range" min={i.min} max={i.max} step={i.step || 1} value={vals[i.id] === "" ? i.min : vals[i.id]} onChange={(e) => setVals({ ...vals, [i.id]: e.target.value })} style={{ width: "100%" }} />
+            <span className="row" style={{ justifyContent: "space-between" }}>{tr(i.label, lang)}<b>{i.unit === "₹" ? fmtInr(Number(inV(i))) : fmtNum(Number(inV(i)))}{i.unit && i.unit !== "₹" ? " " + i.unit : ""}</b></span>
+            <input type="range" disabled={readOnly} min={i.min} max={i.max} step={i.step || 1} value={inV(i) === "" ? i.min : inV(i)} onChange={(e) => put("inputs", i.id, e.target.value)} style={{ width: "100%" }} />
           </label>
         ) : (
           <label key={i.id} className="field">{tr(i.label, lang)}{i.unit ? ` (${i.unit})` : ""}
-            <input inputMode="decimal" value={vals[i.id]} placeholder="0" onChange={(e) => setVals({ ...vals, [i.id]: e.target.value.replace(/[^0-9.]/g, "") })} style={{ height: 52, fontSize: 18 }} />
+            <input inputMode="decimal" disabled={readOnly} value={inV(i)} placeholder="0" onChange={(e) => put("inputs", i.id, e.target.value.replace(/[^0-9.]/g, ""))} style={{ height: 52, fontSize: 18 }} />
           </label>
         )
       ))}
@@ -106,15 +114,29 @@ export function Calculator({ block, lang }) {
         ))}
       </div>
       {figuresMissing && <div className="xs" style={{ color: "#991B1B" }}>Figures are not set yet, so results show zero. Your team enters them in Admin.</div>}
+      {editFigures && (cfg.figures || []).length > 0 && (
+        <details className="card col" style={{ gap: 8 }}>
+          <summary style={{ cursor: "pointer", fontWeight: 700 }}>Store figures for this meeting (only you see this)</summary>
+          <div className="xs muted">Start from the admin defaults. Changes apply to this meeting only and update the prospect's screen.</div>
+          <div className="grid2">
+            {cfg.figures.map((f) => (
+              <label key={f.id} className="field xs">{tr(f.label, lang)}
+                <input inputMode="decimal" value={fgV(f)} onChange={(e) => put("figures", f.id, e.target.value.replace(/[^0-9.]/g, ""))} />
+              </label>
+            ))}
+          </div>
+          <button className="btn sm" style={{ alignSelf: "flex-start" }} onClick={reset}>Reset to admin defaults</button>
+        </details>
+      )}
       <div className="xs muted">{tr(cfg.disclaimer, lang)}</div>
     </div>
   );
 }
 
 // What a block shows: its slides, or the calculator.
-export function BlockView({ block, lang, slideIdx, playing, controls }) {
+export function BlockView({ block, lang, slideIdx, playing, controls, calcProps }) {
   if (!block) return null;
-  if (block.kind === "calculator") return <Calculator block={block} lang={lang} />;
+  if (block.kind === "calculator") return <Calculator block={block} lang={lang} {...(calcProps || {})} />;
   const slides = slidesFor(block, lang);
   return <Slide slide={slides[slideIdx] || slides[0]} playing={playing} controls={controls} />;
 }

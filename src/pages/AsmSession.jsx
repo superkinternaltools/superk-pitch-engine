@@ -75,6 +75,13 @@ export default function AsmSession() {
     setS({ ...s, state: ns }); broadcast(ns, s.browse_allowed);
     await run(() => api("sess.state", { code, state: ns, ...extra }));
   };
+  const calcTimer = useRef(null);
+  const goCalc = (blockId, c) => {
+    const ns = { ...state, calc: { ...(state.calc || {}), [blockId]: c } };
+    setS((p) => ({ ...p, state: ns })); broadcast(ns, s.browse_allowed);
+    clearTimeout(calcTimer.current);
+    calcTimer.current = setTimeout(() => run(() => api("sess.state", { code, state: ns })), 400);
+  };
   const jump = (blockId) => { setTalk(null); setAlertQ(null); go({ phase: "live", blockId, slideIdx: 0, objectionId: null, returnTo: null, videoPlaying: false }, { nav: blockId }); };
   const returnFromObjection = () => { const r = state.returnTo; setTalk(null); go({ phase: "live", blockId: r.blockId, slideIdx: r.slideIdx, objectionId: null, returnTo: null, videoPlaying: false }, { nav: r.blockId }); };
   const next = () => {
@@ -236,7 +243,7 @@ export default function AsmSession() {
               </div>
             )}
             <div className="small muted" style={{ fontWeight: 700 }}>{curBlock?.name}{curBlock?.kind === "slides" && curSlides.length ? ` · slide ${Math.min(state.slideIdx + 1, curSlides.length)} of ${curSlides.length}` : ""}</div>
-            <BlockView block={curBlock} lang={lang} slideIdx={state.slideIdx} playing={state.videoPlaying} controls={false} />
+            <BlockView block={curBlock} lang={lang} slideIdx={state.slideIdx} playing={state.videoPlaying} controls={false} calcProps={curBlock?.kind === "calculator" ? { calc: state.calc?.[curBlock.id] || {}, onCalc: (c) => goCalc(curBlock.id, c), editFigures: true } : undefined} />
             <div className="row">
               <button className="btn" style={{ height: 52, width: 120 }} onClick={prev} disabled={idx <= 0 && state.slideIdx === 0 && !state.objectionId}>Previous</button>
               {isVideo && <button className="btn grow" style={{ height: 52 }} onClick={() => go({ ...state, videoPlaying: !state.videoPlaying })}>{state.videoPlaying ? "Pause video" : "Play video"}</button>}
