@@ -374,7 +374,7 @@ const actions: Record<string, (a: any) => Promise<any>> = {
   },
   async "sess.list"(a) {
     const u = await requireUser(a);
-    let q = db.from("sessions").select("code,prospect_name,status,outcome,created_at,ended_at,presentation_version,snapshot->presentation").order("created_at", { ascending: false }).limit(50);
+    let q = db.from("sessions").select("code,prospect_name,status,outcome,created_at,ended_at,presentation_version,snapshot->presentation,asm:app_users!sessions_asm_id_fkey(name)").order("created_at", { ascending: false }).limit(50);
     if (u.role !== "admin" || !a.all) q = q.eq("asm_id", u.id);
     const { data } = await q;
     const { data: ev } = await db.from("session_events").select("session_id,type,sessions!inner(code)").in("type", ["reopen"]).limit(500);
