@@ -76,59 +76,88 @@ export function Thumb({ slide }) {
   return <div className="thumb">{slide.type === "video" ? <video src={slide.url} preload="metadata" muted /> : <img src={slide.url} alt="" loading="lazy" />}</div>;
 }
 
+const fmtUnit = (n, unit) => {
+  if (n < 0) return "−" + fmtUnit(-n, unit);
+  if (unit === "₹") return fmtInr(n);
+  if (unit === "L") return "₹" + fmtNum(n) + " L";
+  return fmtNum(n) + (unit === "%" ? "%" : unit ? " " + unit : "");
+};
+
+// One calculator number: drag the slider for big moves, tap − or + for exact ones.
+function NumberInput({ i, value, lang, onChange }) {
+  const label = tr(i.label, lang), n = Number(value) || 0;
+  if (i.max == null || i.min == null) return (
+    <label className="field">{label}{i.unit ? ` (${i.unit})` : ""}
+      <input inputMode="decimal" value={value} placeholder="0" onChange={(e) => onChange(e.target.value.replace(/[^0-9.]/g, ""))} style={{ height: 52, fontSize: 18 }} />
+    </label>
+  );
+  const step = Number(i.step) || 1;
+  const to = (x) => onChange(Number(Math.min(i.max, Math.max(i.min, x)).toFixed(4)));
+  return (
+    <div className="calc-input">
+      <div className="calc-label"><span>{label}</span><b>{fmtUnit(n, i.unit)}</b></div>
+      <div className="calc-slide">
+        <button type="button" aria-label={`Less: ${label}`} disabled={n <= i.min} onClick={() => to(n - step)}>−</button>
+        <input type="range" aria-label={label} aria-valuetext={fmtUnit(n, i.unit)} min={i.min} max={i.max} step={step} value={n} onChange={(e) => to(Number(e.target.value))} style={{ "--p": ((n - i.min) / (i.max - i.min || 1)) * 100 + "%" }} />
+        <button type="button" aria-label={`More: ${label}`} disabled={n >= i.max} onClick={() => to(n + step)}>+</button>
+      </div>
+    </div>
+  );
+}
+
 // Calculator block: works only from figures and formulas the admin entered.
-// calc = shared values {inputs, figures} (from the ASM's session). With onCalc it is editable; without it, read-only.
-// editFigures lets the ASM change the store figures for this meeting; the prospect never sees that panel.
-export function Calculator({ block, lang, calc, onCalc, editFigures, initial }) {
+// calc = the meeting's shared values {inputs, figures}; onInputs(patch) changes them. Without onInputs it keeps its own copy, starting from initial.
+// The first two results stay in view while the numbers change. Inputs marked "more" are tucked away on small screens.
+// onFigure lets the ASM change the store figures for this meeting; the prospect never sees that panel.
+export function Calculator({ block, lang, calc, onInputs, onFigure, onResetAll, initial, hint }) {
   const cfg = block.config || {};
   const [own, setOwn] = useState(initial || {});
-  const shared = calc !== undefined ? calc || {} : own;
-  const readOnly = calc !== undefined && !onCalc;
-  const put = (kind, id, v) => { const nx = { ...shared, [kind]: { ...(shared[kind] || {}), [id]: v } }; if (onCalc) onCalc(nx); else setOwn(nx); };
-  const reset = () => { if (onCalc) onCalc({}); else setOwn({}); };
-  const inV = (i) => shared.inputs?.[i.id] ?? i.default ?? "";
-  const fgV = (f) => shared.figures?.[f.id] ?? f.value;
-  const vars = { ...Object.fromEntries((cfg.figures || []).map((f) => [f.id, fgV(f)])), ...Object.fromEntries((cfg.inputs || []).map((i) => [i.id, inV(i)])) };
-  const figuresMissing = (cfg.figures || []).length > 0 && (cfg.figures || []).every((f) => !Number(fgV(f)));
+  const [open, setOpen] = useState(false);
+  const cur = (onInputs ? calc : own) || {};
+  const change = (patch) => (onInputs ? onInputs(patch) : setOwn((o) => ({ ...o, inputs: { ...(o.inputs || {}), ...patch } })));
+  const all = cfg.inputs || [], figures = cfg.figures || [], outputs = cfg.outputs || [];
+  const inV = (i) => cur.inputs?.[i.id] ?? i.default ?? "";
+  const fgV = (f) => cur.figures?.[f.id] ?? f.value;
+  const vars = { ...Object.fromEntries(figures.map((f) => [f.id, fgV(f)])), ...Object.fromEntries(all.map((i) => [i.id, inV(i)])) };
+  const result = (o) => fmtUnit(evalFormula(o.formula, vars), o.unit);
+  const figuresMissing = figures.length > 0 && figures.every((f) => !Number(fgV(f)));
+  const changed = all.some((i) => String(inV(i)) !== String(i.default ?? ""));
+  const more = all.filter((i) => i.more), main = all.filter((i) => !i.more);
+  const field = (i) => <NumberInput key={i.id} i={i} lang={lang} value={inV(i)} onChange={(x) => change({ [i.id]: x })} />;
   return (
-    <div className="col" style={{ gap: 14 }}>
-      <h2 style={{ fontSize: 22 }}>{block.name}</h2>
-      {(cfg.inputs || []).map((i) => (
-        i.max != null && i.min != null ? (
-          <label key={i.id} className="field">
-            <span className="row" style={{ justifyContent: "space-between" }}>{tr(i.label, lang)}<b>{i.unit === "₹" ? fmtInr(Number(inV(i))) : fmtNum(Number(inV(i)))}{i.unit && i.unit !== "₹" ? " " + i.unit : ""}</b></span>
-            <input type="range" disabled={readOnly} min={i.min} max={i.max} step={i.step || 1} value={inV(i) === "" ? i.min : inV(i)} onChange={(e) => put("inputs", i.id, e.target.value)} style={{ width: "100%" }} />
-          </label>
-        ) : (
-          <label key={i.id} className="field">{tr(i.label, lang)}{i.unit ? ` (${i.unit})` : ""}
-            <input inputMode="decimal" disabled={readOnly} value={inV(i)} placeholder="0" onChange={(e) => put("inputs", i.id, e.target.value.replace(/[^0-9.]/g, ""))} style={{ height: 52, fontSize: 18 }} />
-          </label>
-        )
-      ))}
-      <div className="grid2">
-        {(cfg.outputs || []).map((o) => (
-          <div key={o.id} style={{ padding: 14, borderRadius: 12, background: "#F0FDFA" }}>
-            <div className="xs" style={{ color: "#374151" }}>{tr(o.label, lang)}</div>
-            <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>{o.unit === "₹" ? fmtInr(evalFormula(o.formula, vars)) : fmtNum(evalFormula(o.formula, vars))}{o.unit && o.unit !== "₹" ? " " + o.unit : ""}</div>
-          </div>
-        ))}
+    <div className="calc-wrap"><div className="calc">
+      <div className="calc-side">
+      <div className="calc-top" aria-live="polite">
+        {outputs.slice(0, 2).map((o) => <div key={o.id}><span>{tr(o.label, lang)}</span><b>{result(o)}</b></div>)}
       </div>
-      {figuresMissing && <div className="xs" style={{ color: "#991B1B" }}>Figures are not set yet, so results show zero. Your team enters them in Admin.</div>}
-      {editFigures && (cfg.figures || []).length > 0 && (
-        <details className="card col" style={{ gap: 8 }}>
+      <div className="calc-rest">
+        {outputs.slice(2).map((o) => <div key={o.id} className="calc-line"><span>{tr(o.label, lang)}</span><b>{result(o)}</b></div>)}
+        {figuresMissing && <div className="xs" style={{ color: "#991B1B" }}>Figures are not set yet, so results show zero. Your team enters them in Admin.</div>}
+        <div className="xs muted" style={{ paddingTop: 10 }}>{tr(cfg.disclaimer, lang)}</div>
+      </div>
+      </div>
+      <div className="calc-inputs">
+        {hint && <div className="small muted">{hint}</div>}
+        {main.map(field)}
+        {more.length > 0 && <button type="button" className="btn calc-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Show fewer numbers" : `More numbers (${more.length})`}</button>}
+        {more.length > 0 && <div className={"calc-more" + (open ? " open" : "")}>{more.map(field)}</div>}
+        {changed && <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => change(Object.fromEntries(all.map((i) => [i.id, i.default ?? ""])))}>Start again</button>}
+      </div>
+    </div>
+      {onFigure && figures.length > 0 && (
+        <details className="card" style={{ marginTop: 14 }}>
           <summary style={{ cursor: "pointer", fontWeight: 700 }}>Store figures for this meeting (only you see this)</summary>
-          <div className="xs muted">Start from the admin defaults. Changes apply to this meeting only and update the prospect's screen.</div>
+          <div className="xs muted" style={{ margin: "8px 0" }}>Start from the admin defaults. Changes apply to this meeting only and update the prospect's results.</div>
           <div className="grid2">
-            {cfg.figures.map((f) => (
+            {figures.map((f) => (
               <label key={f.id} className="field xs">{tr(f.label, lang)}
-                <input inputMode="decimal" value={fgV(f)} onChange={(e) => put("figures", f.id, e.target.value.replace(/[^0-9.]/g, ""))} />
+                <input inputMode="decimal" value={fgV(f)} onChange={(e) => onFigure(f.id, e.target.value.replace(/[^0-9.]/g, ""))} />
               </label>
             ))}
           </div>
-          <button className="btn sm" style={{ alignSelf: "flex-start" }} onClick={reset}>Reset to admin defaults</button>
+          <button className="btn sm" style={{ marginTop: 10 }} onClick={onResetAll}>Reset everything to admin defaults</button>
         </details>
       )}
-      <div className="xs muted">{tr(cfg.disclaimer, lang)}</div>
     </div>
   );
 }

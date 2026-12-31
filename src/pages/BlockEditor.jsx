@@ -160,6 +160,7 @@ function CalcEditor({ cfg, setCfg, onSave }) {
             <Mini label="Label (English)"><input className="input" value={x.label?.en || ""} onChange={(e) => upd("inputs", i, { label: lbl(x, { en: e.target.value }) })} /></Mini>
             <Mini label="Label (Telugu)"><input className="input te" value={x.label?.te || ""} onChange={(e) => upd("inputs", i, { label: lbl(x, { te: e.target.value }) })} /></Mini>
             <Mini label="Unit"><input className="input" style={{ width: 70 }} value={x.unit || ""} onChange={(e) => upd("inputs", i, { unit: e.target.value })} /></Mini>
+            <Mini label={'Under "More numbers"'}><input type="checkbox" style={{ width: 22, height: 44 }} checked={!!x.more} onChange={(e) => upd("inputs", i, { more: e.target.checked })} /></Mini>
             <button className="icon" aria-label="Remove" onClick={() => delRow("inputs", i)}>✕</button>
           </div>
         ))}
@@ -176,7 +177,7 @@ function CalcEditor({ cfg, setCfg, onSave }) {
         ))}
         <button className="btn sm" onClick={() => addRow("figures", { id: "figure" + ((cfg.figures || []).length + 1), label: { en: "" }, value: 0 })}>+ Add figure</button>
       </Section>
-      <Section title="Results shown to the prospect">
+      <Section title="Results shown to the prospect (the first two stay at the top of the screen)">
         {(cfg.outputs || []).map((x, i) => (
           <div key={i} className="row wrap">
             <Mini label="Label (English)"><input className="input" value={x.label?.en || ""} onChange={(e) => upd("outputs", i, { label: lbl(x, { en: e.target.value }) })} /></Mini>

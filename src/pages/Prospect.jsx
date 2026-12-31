@@ -6,7 +6,7 @@ import QuizFlow from "../quiz.jsx";
 import { slidesFor } from "../shared.js";
 
 const L = {
-  en: { follow: "Following your area manager", browse: "Browsing on your own", ready: "Your meeting is ready", readyText: "We'll start with what you said matters most. Your area manager will begin in a moment.", ask: "I have a question", asked: "Sent. Your area manager will answer this shortly.", live: "Back to live", blocks: "All topics", expired: "This link has expired", expiredText: "Please ask your SuperK area manager for a new link.", thanks: "Thank you for meeting us", rate: "How clear was this meeting?", notClear: "Not clear", veryClear: "Very clear", more: "What else would you like to know? (optional)", send: "Send", recap: "Your SuperK meeting", recapText: "Share this link with your family. It works for 7 days after the meeting.", prev: "Previous", next: "Next", offline: "Weak signal. Your slides are saved on this phone.", waiting: "Waiting for your area manager to start", notFound: "Meeting not found", close: "Close", turn: "Turn your phone sideways for a bigger slide.", full: "Full screen", exitFull: "Exit full screen" },
+  en: { follow: "Following your area manager", browse: "Browsing on your own", ready: "Your meeting is ready", readyText: "We'll start with what you said matters most. Your area manager will begin in a moment.", ask: "I have a question", asked: "Sent. Your area manager will answer this shortly.", live: "Back to live", blocks: "All topics", expired: "This link has expired", expiredText: "Please ask your SuperK area manager for a new link.", thanks: "Thank you for meeting us", rate: "How clear was this meeting?", notClear: "Not clear", veryClear: "Very clear", more: "What else would you like to know? (optional)", send: "Send", recap: "Your SuperK meeting", recapText: "Share this link with your family. It works for 7 days after the meeting.", prev: "Previous", next: "Next", offline: "Weak signal. Your slides are saved on this phone.", waiting: "Waiting for your area manager to start", notFound: "Meeting not found", close: "Close", tryIt: "Try your own numbers. Your area manager sees them too.", tryAlone: "Try your own numbers.", turn: "Turn your phone sideways for a bigger slide.", full: "Full screen", exitFull: "Exit full screen" },
   te: { follow: "మీ ఏరియా మేనేజర్‌ను అనుసరిస్తున్నారు", browse: "మీరే చూస్తున్నారు", ready: "మీ సమావేశం సిద్ధంగా ఉంది", readyText: "మీకు ఏది ముఖ్యమని చెప్పారో దానితో ప్రారంభిస్తాం. మీ ఏరియా మేనేజర్ కొద్దిసేపటిలో మొదలుపెడతారు.", ask: "నాకు ఒక ప్రశ్న ఉంది", asked: "పంపబడింది. మీ ఏరియా మేనేజర్ త్వరలో సమాధానం ఇస్తారు.", live: "లైవ్‌కు తిరిగి", blocks: "అన్ని అంశాలు", expired: "ఈ లింక్ గడువు ముగిసింది", expiredText: "దయచేసి కొత్త లింక్ కోసం మీ SuperK ఏరియా మేనేజర్‌ను అడగండి.", thanks: "మమ్మల్ని కలిసినందుకు ధన్యవాదాలు", rate: "ఈ సమావేశం ఎంత స్పష్టంగా ఉంది?", notClear: "స్పష్టంగా లేదు", veryClear: "చాలా స్పష్టం", more: "మీరు ఇంకా ఏమి తెలుసుకోవాలనుకుంటున్నారు? (ఐచ్ఛికం)", send: "పంపు", recap: "మీ SuperK సమావేశం", recapText: "దీన్ని మీ కుటుంబంతో పంచుకోండి. ఈ లింక్ సమావేశం తర్వాత 7 రోజులు పనిచేస్తుంది.", prev: "మునుపటి", next: "తదుపరి", offline: "సిగ్నల్ బలహీనం. మీ స్లైడ్‌లు ఈ ఫోన్‌లో సేవ్ అయ్యాయి.", waiting: "మీ ఏరియా మేనేజర్ ప్రారంభించడానికి వేచి ఉంది", notFound: "సమావేశం కనపడలేదు", close: "మూసివేయి" },
 };
 
@@ -99,6 +99,28 @@ export default function Prospect() {
     document.addEventListener("visibilitychange", tell); window.addEventListener("pagehide", bye);
     return () => { clearInterval(id); document.removeEventListener("visibilitychange", tell); window.removeEventListener("pagehide", bye); };
   }, [v?.status, joined, mode, shown]);
+
+  // The prospect's own calculator changes. They show at once here, and stay until the area manager's screen has taken them.
+  const [mine, setMine] = useState({});
+  const mineRef = useRef(mine);
+  mineRef.current = mine;
+  const seq = useRef(0), calcTimer = useRef(null);
+  const sendCalc = useCallback(() => {
+    calcTimer.current = null;
+    if (statusRef.current !== "live") return;
+    for (const [blockId, m] of Object.entries(mineRef.current)) chan.current?.send({ type: "broadcast", event: "calc", payload: { id: device.current, blockId, ...m } });
+  }, []);
+  const changeCalc = (blockId, patch) => {
+    setMine((m) => ({ ...m, [blockId]: { seq: ++seq.current, inputs: { ...(m[blockId]?.inputs || {}), ...patch } } }));
+    if (!calcTimer.current) calcTimer.current = setTimeout(sendCalc, 150);
+  };
+  const calcOf = (id) => { const c = state.calc?.[id] || {}; return mine[id] ? { ...c, inputs: { ...(c.inputs || {}), ...mine[id].inputs } } : c; };
+  useEffect(() => {
+    if (v?.status !== "live") return;
+    setMine((m) => { const left = Object.entries(m).filter(([id, x]) => !((state.calc?.[id]?.ack?.[device.current] || 0) >= x.seq)); return left.length === Object.keys(m).length ? m : Object.fromEntries(left); });
+  }, [state.calc, v?.status]);
+  const unsent = Object.keys(mine).length > 0;
+  useEffect(() => { if (!unsent || !joined) return; const id = setInterval(sendCalc, 2000); return () => clearInterval(id); }, [unsent, joined, sendCalc]);
 
   // Save the slides on this phone once the quiz is done.
   useEffect(() => {
@@ -200,7 +222,7 @@ export default function Prospect() {
       <div className={"phone " + stage(block) + (lang === "te" ? "te" : "")}>{head}{offlineBar}
         <div className="phone-body">
           <div className="small slide-title">{block?.name}{block?.kind === "slides" && slides.length > 1 ? ` · ${idx + 1} / ${slides.length}` : ""}</div>
-          <BlockView key={block?.id} block={block} lang={lang} slideIdx={idx} playing={local ? undefined : state.videoPlaying} controls={!!local || !!browseOK} calcProps={block?.kind === "calculator" ? (local ? { initial: state.calc?.[block.id] } : { calc: state.calc?.[block.id] || {} }) : undefined} />
+          <BlockView key={block?.id} block={block} lang={lang} slideIdx={idx} playing={local ? undefined : state.videoPlaying} controls={!!local || !!browseOK} calcProps={block?.kind === "calculator" ? { calc: calcOf(block.id), onInputs: (p) => changeCalc(block.id, p), hint: t.tryIt } : undefined} />
           {block?.kind === "slides" && <div className="small muted turn-hint">{t.turn}</div>}
           {browseOK && (
             <div className="row slide-nav">
@@ -263,7 +285,7 @@ export default function Prospect() {
         </>}
         {block && <>
           <div className="small slide-title">{block.name}{slides.length > 1 ? ` · ${recapBlock.i + 1} / ${slides.length}` : ""}</div>
-          <BlockView key={block.id} block={block} lang={lang} slideIdx={recapBlock.i} controls calcProps={block.kind === "calculator" ? { initial: state.calc?.[block.id] } : undefined} />
+          <BlockView key={block.id} block={block} lang={lang} slideIdx={recapBlock.i} controls calcProps={block.kind === "calculator" ? { initial: calcOf(block.id), hint: t.tryAlone } : undefined} />
           {block.kind === "slides" && <div className="small muted turn-hint">{t.turn}</div>}
           <div className="row slide-nav">
             <button className="btn" disabled={recapBlock.i === 0} onClick={() => setRecapBlock({ ...recapBlock, i: recapBlock.i - 1 })}><Label long={t.prev} short="‹" /></button>

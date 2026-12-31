@@ -41,6 +41,9 @@ export default function AsmSession() {
     onError: (e) => toast(e.message, true),
   });
   const { latest } = sync;
+  const fromProspect = useRef(null);
+  const castTimer = useRef(null);
+  const [touched, setTouched] = useState(0);
   const load = useCallback(async () => {
     try {
       const r = await api("sess.get", { code });
@@ -62,6 +65,7 @@ export default function AsmSession() {
       .on("broadcast", { event: "progress" }, ({ payload }) => { if (payload.done) load(); else setPeer({ i: payload.i, n: payload.n }); })
       .on("broadcast", { event: "status" }, ({ payload }) => { devices.current[payload.id] = { ...payload, seen: Date.now() }; tick((n) => n + 1); })
       .on("broadcast", { event: "bye" }, ({ payload }) => { delete devices.current[payload.id]; tick((n) => n + 1); })
+      .on("broadcast", { event: "calc" }, ({ payload }) => fromProspect.current?.(payload))
       .on("broadcast", { event: "question" }, ({ payload }) => { setAlertQ(payload); load(); })
       .subscribe();
     chan.current = ch;
@@ -95,13 +99,30 @@ export default function AsmSession() {
   const curSlides = curBlock ? slidesFor(curBlock, lang) : [];
   // v grows with every change, so a late or repeated message can't move anyone back.
   const show = (next, events, delay) => {
-    const ns = { ...next, v: Math.max(Date.now(), (state.v || 0) + 1) };
+    const ns = { ...next, v: Math.max(Date.now(), (sRef.current.state?.v || 0) + 1) };
     sRef.current = { ...sRef.current, state: ns };
-    setS((p) => ({ ...p, state: ns })); broadcast(ns, s.browse_allowed);
+    setS((p) => ({ ...p, state: ns }));
+    // Dragging a slider makes many changes a second, so those go out a few times a second.
+    const cast = () => { clearTimeout(castTimer.current); castTimer.current = null; broadcast(sRef.current.state, sRef.current.browse_allowed); };
+    if (!delay) cast(); else if (!castTimer.current) castTimer.current = setTimeout(cast, 150);
     sync.push(ns, events, delay);
   };
   const go = (ns, extra = {}) => show(ns, [extra.nav && { type: "nav", id: extra.nav }, extra.objection && { type: "objection", id: extra.objection }].filter(Boolean));
-  const goCalc = (blockId, c) => show({ ...state, calc: { ...(state.calc || {}), [blockId]: c } }, [], 400);
+  const goCalc = (blockId, fn) => { const cur = sRef.current.state; show({ ...cur, calc: { ...(cur.calc || {}), [blockId]: fn(cur.calc?.[blockId] || {}) } }, [], 400); };
+  // The prospect's own changes to a calculator. Only known inputs within their limits are taken, never store figures.
+  fromProspect.current = ({ id, seq, blockId, inputs }) => {
+    const b = byId[blockId];
+    if (sRef.current?.status !== "live" || b?.kind !== "calculator" || !inputs || typeof inputs !== "object") return;
+    const patch = {};
+    for (const i of b.config?.inputs || []) {
+      if (!(i.id in inputs)) continue;
+      const n = Number(inputs[i.id]);
+      if (Number.isFinite(n)) patch[i.id] = Math.min(i.max ?? Infinity, Math.max(i.min ?? 0, n));
+    }
+    if ((sRef.current.state?.calc?.[blockId]?.ack?.[id] || 0) >= seq) return broadcast(sRef.current.state, sRef.current.browse_allowed);
+    setTouched(Date.now());
+    goCalc(blockId, (c) => ({ ...c, inputs: { ...(c.inputs || {}), ...patch }, ack: { ...(c.ack || {}), [id]: seq } }));
+  };
   // The store figures (calc) belong to the whole meeting, so every move keeps them.
   const at = (blockId, slideIdx, more = {}) => ({ phase: "live", calc: state.calc, blockId, slideIdx, objectionId: null, returnTo: null, videoPlaying: false, ...more });
   const jump = (blockId) => { setTalk(null); setAlertQ(null); go(at(blockId, 0), { nav: blockId }); };
@@ -289,7 +310,13 @@ export default function AsmSession() {
               </div>
             )}
             <div className="small muted" style={{ fontWeight: 700 }}>{curBlock?.name}{curBlock?.kind === "slides" && curSlides.length ? ` · slide ${Math.min(state.slideIdx + 1, curSlides.length)} of ${curSlides.length}` : ""}</div>
-            <BlockView block={curBlock} lang={lang} slideIdx={state.slideIdx} playing={state.videoPlaying} controls={false} calcProps={curBlock?.kind === "calculator" ? { calc: state.calc?.[curBlock.id] || {}, onCalc: (c) => goCalc(curBlock.id, c), editFigures: true } : undefined} />
+            <BlockView block={curBlock} lang={lang} slideIdx={state.slideIdx} playing={state.videoPlaying} controls={false} calcProps={curBlock?.kind === "calculator" ? {
+              calc: state.calc?.[curBlock.id] || {},
+              hint: Date.now() - touched < 4000 ? `${s.prospect_name} is changing the numbers now.` : "You and the prospect can both change these numbers.",
+              onInputs: (p) => goCalc(curBlock.id, (c) => ({ ...c, inputs: { ...(c.inputs || {}), ...p } })),
+              onFigure: (id, x) => goCalc(curBlock.id, (c) => ({ ...c, figures: { ...(c.figures || {}), [id]: x } })),
+              onResetAll: () => goCalc(curBlock.id, (c) => ({ ack: c.ack })),
+            } : undefined} />
             <div className="row">
               <button className="btn" style={{ height: 52, width: 120 }} onClick={prev} disabled={idx <= 0 && state.slideIdx === 0 && !state.objectionId}>Previous</button>
               {isVideo && <button className="btn grow" style={{ height: 52 }} onClick={() => go({ ...state, videoPlaying: !state.videoPlaying })}>{state.videoPlaying ? "Pause video" : "Play video"}</button>}
