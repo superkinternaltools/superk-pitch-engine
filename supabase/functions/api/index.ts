@@ -57,7 +57,22 @@ async function checkPin(pin: string, stored: string) {
   const [salt] = stored.split(":");
   return (await hashPin(pin, salt)) === stored;
 }
-const cleanPhone = (p: string) => String(p || "").replace(/[^0-9+]/g, "");
+// Indian mobiles are kept as 10 digits, however they are typed (+91, 91 or a leading 0). Other numbers keep their digits.
+const cleanPhone = (p: string) => {
+  const d = String(p || "").replace(/[^0-9]/g, "").replace(/^00/, "");
+  if (d.length === 12 && d.startsWith("91")) return d.slice(2);
+  if (d.length === 11 && d.startsWith("0")) return d.slice(1);
+  return d;
+};
+const validPhone = (p: string) => cleanPhone(p).length >= 10 && cleanPhone(p).length <= 15;
+const BAD_PHONE = "Enter a 10-digit phone number";
+// Accounts saved before numbers were tidied may still hold +91 or a leading 0.
+async function findUsers(phone: string) {
+  const n = cleanPhone(phone);
+  if (!n) return [];
+  const { data } = await db.from("app_users").select("*").in("phone", [n, "+" + n, "91" + n, "+91" + n, "0" + n]);
+  return data || [];
+}
 const validPin = (p: string) => /^[0-9]{4,8}$/.test(String(p || ""));
 
 async function requireUser(a: any, admin = false) {
@@ -123,7 +138,7 @@ function suggestOrder(snap: any, answers: any): string[] {
   return [...by("start"), ...flex, ...by("end")].map((b: any) => b.id);
 }
 const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-const newCode = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (x) => CODE_CHARS[x % CODE_CHARS.length]).join("");
+const newCode = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (x) => CODE_CHARS[x % CODE_CHARS.length]).join("");
 
 // ---- public view of a session (no ASM-only notes) ----
 function stripBlock(b: any) {
@@ -161,6 +176,19 @@ async function replaceRows(table: string, presentationId: string, rows: any[]) {
   if (rows.length) check(await db.from(table).insert(rows.map((r, i) => ({ ...r, presentation_id: presentationId, sort: i + 1 }))));
 }
 
+async function saveQuiz(s: any, a: any) {
+  if (!a.consent) throw new HttpError("Please tick the consent box to continue");
+  const order = suggestOrder(s.snapshot, a.answers || {});
+  // Only while still waiting, so a late quiz can't undo a meeting that has started.
+  const { data, error } = await db.from("sessions").update({
+    answers: a.answers || {}, lang: a.lang || "en", consent_at: new Date().toISOString(),
+    suggested_order: order, final_order: order, status: "quiz_done",
+  }).eq("id", s.id).eq("status", "created").select("id");
+  if (error) throw new HttpError(error.message);
+  if (!data?.length) throw new HttpError("The quiz was already submitted");
+  return { ok: true };
+}
+
 // ---- actions ----
 const actions: Record<string, (a: any) => Promise<any>> = {
   async setupStatus() {
@@ -170,14 +198,19 @@ const actions: Record<string, (a: any) => Promise<any>> = {
   async setup(a) {
     const { count } = await db.from("app_users").select("id", { count: "exact", head: true });
     if (count) throw new HttpError("Already set up", 403);
-    if (!a.name || !cleanPhone(a.phone) || !validPin(a.pin)) throw new HttpError("Enter a name, a phone number and a PIN of 4 to 8 digits");
+    if (!a.name || !validPhone(a.phone) || !validPin(a.pin)) throw new HttpError("Enter a name, a phone number and a PIN of 4 to 8 digits");
     const { data, error } = await db.from("app_users").insert({ name: a.name, phone: cleanPhone(a.phone), pin_hash: await hashPin(a.pin), role: "admin" }).select().single();
     if (error) throw new HttpError(error.message);
     return { token: await tokenFor(data), user: { id: data.id, name: data.name, role: data.role } };
   },
   async login(a) {
-    const { data } = await db.from("app_users").select("*").eq("phone", cleanPhone(a.phone)).single();
-    if (!data || !data.active || !(await checkPin(String(a.pin || ""), data.pin_hash))) throw new HttpError("Wrong phone or PIN", 401);
+    const data = (await findUsers(a.phone)).find((x: any) => x.active);
+    if (!data) throw new HttpError("Wrong phone or PIN", 401);
+    const { data: allowed, error } = await db.rpc("login_attempt", { uid: data.id });
+    if (error) throw new HttpError("Something went wrong", 500);
+    if (!allowed) throw new HttpError("Too many wrong PINs. Try again in 15 minutes, or ask an admin to set a new PIN.", 429);
+    if (!(await checkPin(String(a.pin || ""), data.pin_hash))) throw new HttpError("Wrong phone or PIN", 401);
+    check(await db.from("app_users").update({ failed_logins: 0, locked_until: null }).eq("id", data.id));
     return { token: await tokenFor(data), user: { id: data.id, name: data.name, role: data.role } };
   },
   async me(a) {
@@ -333,7 +366,8 @@ const actions: Record<string, (a: any) => Promise<any>> = {
   // ---- admin: people ----
   async "user.create"(a) {
     await requireUser(a, true);
-    if (!a.name || !cleanPhone(a.phone) || !validPin(a.pin)) throw new HttpError("Enter a name, a phone number and a PIN of 4 to 8 digits");
+    if (!a.name || !validPhone(a.phone) || !validPin(a.pin)) throw new HttpError("Enter a name, a 10-digit phone number and a PIN of 4 to 8 digits");
+    if ((await findUsers(a.phone)).length) throw new HttpError("That phone number already has an account");
     const { error } = await db.from("app_users").insert({ name: a.name, phone: cleanPhone(a.phone), pin_hash: await hashPin(a.pin), role: a.role === "admin" ? "admin" : "asm", area: a.area || null });
     if (error) throw new HttpError(error.code === "23505" ? "That phone number already has an account" : error.message);
     return { ok: true };
@@ -341,7 +375,7 @@ const actions: Record<string, (a: any) => Promise<any>> = {
   async "user.update"(a) {
     const me = await requireUser(a, true);
     const patch: any = {};
-    if (a.pin !== undefined) { if (!validPin(a.pin)) throw new HttpError("PIN must be 4 to 8 digits"); patch.pin_hash = await hashPin(a.pin); }
+    if (a.pin !== undefined) { if (!validPin(a.pin)) throw new HttpError("PIN must be 4 to 8 digits"); patch.pin_hash = await hashPin(a.pin); patch.failed_logins = 0; patch.locked_until = null; }
     if (a.active !== undefined) { if (a.id === me.id && !a.active) throw new HttpError("You can't disable yourself"); patch.active = !!a.active; }
     if (a.area !== undefined) patch.area = a.area;
     check(await db.from("app_users").update(patch).eq("id", a.id));
@@ -357,6 +391,7 @@ const actions: Record<string, (a: any) => Promise<any>> = {
   async "sess.create"(a) {
     const u = await requireUser(a);
     if (!String(a.prospect_name || "").trim()) throw new HttpError("Enter the prospect's name");
+    if (cleanPhone(a.prospect_phone) && !validPhone(a.prospect_phone)) throw new HttpError(BAD_PHONE);
     const { data: pres } = await db.from("presentations").select("id,published_version").eq("id", a.presentation_id).single();
     need(pres);
     if (!pres.published_version) throw new HttpError("This presentation isn't published yet");
@@ -403,10 +438,17 @@ const actions: Record<string, (a: any) => Promise<any>> = {
     check(await db.from("sessions").update({ browse_allowed: !!a.allowed }).eq("id", s.id));
     return { ok: true };
   },
+  // The area manager fills in the quiz with a prospect who has no phone to hand.
+  async "sess.submitQuiz"(a) {
+    const u = await requireUser(a);
+    return await saveQuiz(await ownSession(a, u), a);
+  },
   async "sess.start"(a) {
     const u = await requireUser(a);
     const s = await ownSession(a, u);
-    const order = s.final_order || s.suggested_order || s.snapshot.blocks.map((b: any) => b.id);
+    if (s.status === "ended") throw new HttpError("This meeting has ended");
+    if (s.status === "live") return { state: s.state };
+    const order = s.final_order || s.suggested_order || suggestOrder(s.snapshot, {});
     const state = { phase: "live", blockId: order[0], slideIdx: 0, objection: null, videoPlaying: false };
     check(await db.from("sessions").update({ status: "live", final_order: order, state, started_at: s.started_at || new Date().toISOString() }).eq("id", s.id));
     await db.from("session_events").insert({ session_id: s.id, type: "nav", payload: { blockId: state.blockId } });
@@ -415,9 +457,14 @@ const actions: Record<string, (a: any) => Promise<any>> = {
   async "sess.state"(a) {
     const u = await requireUser(a);
     const s = await ownSession(a, u);
+    if (s.status !== "live") throw new HttpError("This meeting isn't live");
     check(await db.from("sessions").update({ state: a.state }).eq("id", s.id));
-    if (a.nav) await db.from("session_events").insert({ session_id: s.id, type: "nav", payload: { blockId: a.nav } });
-    if (a.objection) await db.from("session_events").insert({ session_id: s.id, type: "objection", payload: { id: a.objection } });
+    // Each event carries its age, so topic times stay right when changes were made without a signal.
+    const rows = (Array.isArray(a.events) ? a.events : []).slice(0, 200).filter((e: any) => ["nav", "objection"].includes(e.type)).map((e: any) => ({
+      session_id: s.id, type: e.type, payload: e.type === "nav" ? { blockId: e.id } : { id: e.id },
+      created_at: new Date(Math.max(new Date(s.started_at).getTime(), Date.now() - Math.max(0, Number(e.ago) || 0))).toISOString(),
+    }));
+    if (rows.length) check(await db.from("session_events").insert(rows));
     return { ok: true };
   },
   async "sess.end"(a) {
@@ -453,15 +500,7 @@ const actions: Record<string, (a: any) => Promise<any>> = {
     return { status: s.status, state: s.state, browse_allowed: s.browse_allowed, expired: !!(s.expires_at && new Date(s.expires_at).getTime() < Date.now()), blocks_order: s.final_order };
   },
   async "pub.submit"(a) {
-    const s = await getSessionByCode(a.code);
-    if (s.status !== "created") throw new HttpError("The quiz was already submitted");
-    if (!a.consent) throw new HttpError("Please tick the consent box to continue");
-    const order = suggestOrder(s.snapshot, a.answers || {});
-    check(await db.from("sessions").update({
-      answers: a.answers || {}, lang: a.lang || "en", consent_at: new Date().toISOString(),
-      suggested_order: order, final_order: order, status: "quiz_done",
-    }).eq("id", s.id));
-    return { ok: true };
+    return await saveQuiz(await getSessionByCode(a.code), a);
   },
   async "pub.event"(a) {
     const s = await getSessionByCode(a.code);

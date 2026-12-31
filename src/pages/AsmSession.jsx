@@ -2,8 +2,10 @@ import React, { useEffect, useRef, useState, useCallback } from "react";
 import { Link, useParams } from "react-router-dom";
 import QRCode from "qrcode";
 import { api, supabase, getUser } from "../api.js";
-import { TopBar, adminLinks, asmLinks, Err, BlockView, useToast } from "../ui.jsx";
-import { slidesFor, tr, why, objectionMatches, fmtMins, phoneDigits } from "../shared.js";
+import { TopBar, adminLinks, asmLinks, Err, BlockView, useToast, Confirm } from "../ui.jsx";
+import { slidesFor, tr, why, objectionMatches, fmtMins, waNumber } from "../shared.js";
+import QuizFlow from "../quiz.jsx";
+import { useStateSync } from "../sync.js";
 
 const OUT = [["interested", "Interested"], ["follow_up", "Follow-up needed"], ["not_interested", "Not interested"]];
 
@@ -14,7 +16,9 @@ export default function AsmSession() {
   const [events, setEvents] = useState([]);
   const [err, setErr] = useState("");
   const [qr, setQr] = useState("");
-  const [peer, setPeer] = useState({ here: false, i: null, n: null, done: false });
+  const [peer, setPeer] = useState({ i: null, n: null });
+  const devices = useRef({});
+  const [, tick] = useState(0);
   const [alertQ, setAlertQ] = useState(null);
   const [panel, setPanel] = useState(null);
   const [talk, setTalk] = useState(null);
@@ -26,20 +30,38 @@ export default function AsmSession() {
   const link = `${location.origin}/p/${code}`;
   const links = user?.role === "admin" ? adminLinks : asmLinks;
 
-  const load = useCallback(async () => {
-    try { const r = await api("sess.get", { code }); setS(r.session); setEvents(r.events); } catch (e) { setErr(e.message); }
-  }, [code]);
-  useEffect(() => { load(); }, [load]);
   useEffect(() => { QRCode.toDataURL(link, { margin: 1, width: 480 }).then(setQr); }, [link]);
 
   const broadcast = useCallback((state, browse) => {
     chan.current?.send({ type: "broadcast", event: "state", payload: { state, browse } });
   }, []);
 
+  const sync = useStateSync(code, {
+    onSent: (state) => { if ((sRef.current?.state?.v || 0) === state.v) broadcast(state, sRef.current.browse_allowed); },
+    onError: (e) => toast(e.message, true),
+  });
+  const { latest } = sync;
+  const load = useCallback(async () => {
+    try {
+      const r = await api("sess.get", { code });
+      // Keep this screen's position when it is newer than the saved one.
+      const mine = latest();
+      if (r.session.status === "live" && mine && (mine.v || 0) > (r.session.state?.v || 0)) r.session.state = mine;
+      setS(r.session); setEvents(r.events);
+    } catch (e) { setErr(e.message); }
+  }, [code, latest]);
+  useEffect(() => { load(); }, [load]);
+
+  // Prospect devices report every few seconds. One that goes quiet is shown as not connected.
+  useEffect(() => { const id = setInterval(() => tick((n) => n + 1), 2000); return () => clearInterval(id); }, []);
+  const here = Object.values(devices.current).filter((d) => Date.now() - d.seen < 12000);
+
   useEffect(() => {
     const ch = supabase.channel("session-" + code, { config: { broadcast: { self: false } } });
-    ch.on("broadcast", { event: "hello" }, () => { setPeer((p) => ({ ...p, here: true })); const c = sRef.current; if (c) broadcast(c.state, c.browse_allowed); })
-      .on("broadcast", { event: "progress" }, ({ payload }) => setPeer((p) => ({ ...p, here: true, ...(payload.done ? { done: true } : { i: payload.i, n: payload.n }) })))
+    ch.on("broadcast", { event: "hello" }, () => { const c = sRef.current; if (c) broadcast(c.state, c.browse_allowed); })
+      .on("broadcast", { event: "progress" }, ({ payload }) => { if (payload.done) load(); else setPeer({ i: payload.i, n: payload.n }); })
+      .on("broadcast", { event: "status" }, ({ payload }) => { devices.current[payload.id] = { ...payload, seen: Date.now() }; tick((n) => n + 1); })
+      .on("broadcast", { event: "bye" }, ({ payload }) => { delete devices.current[payload.id]; tick((n) => n + 1); })
       .on("broadcast", { event: "question" }, ({ payload }) => { setAlertQ(payload); load(); })
       .subscribe();
     chan.current = ch;
@@ -71,19 +93,19 @@ export default function AsmSession() {
   const state = s.state || {};
   const curBlock = byId[state.blockId];
   const curSlides = curBlock ? slidesFor(curBlock, lang) : [];
-  const go = async (ns, extra = {}) => {
-    setS({ ...s, state: ns }); broadcast(ns, s.browse_allowed);
-    await run(() => api("sess.state", { code, state: ns, ...extra }));
-  };
-  const calcTimer = useRef(null);
-  const goCalc = (blockId, c) => {
-    const ns = { ...state, calc: { ...(state.calc || {}), [blockId]: c } };
+  // v grows with every change, so a late or repeated message can't move anyone back.
+  const show = (next, events, delay) => {
+    const ns = { ...next, v: Math.max(Date.now(), (state.v || 0) + 1) };
+    sRef.current = { ...sRef.current, state: ns };
     setS((p) => ({ ...p, state: ns })); broadcast(ns, s.browse_allowed);
-    clearTimeout(calcTimer.current);
-    calcTimer.current = setTimeout(() => run(() => api("sess.state", { code, state: ns })), 400);
+    sync.push(ns, events, delay);
   };
-  const jump = (blockId) => { setTalk(null); setAlertQ(null); go({ phase: "live", blockId, slideIdx: 0, objectionId: null, returnTo: null, videoPlaying: false }, { nav: blockId }); };
-  const returnFromObjection = () => { const r = state.returnTo; setTalk(null); go({ phase: "live", blockId: r.blockId, slideIdx: r.slideIdx, objectionId: null, returnTo: null, videoPlaying: false }, { nav: r.blockId }); };
+  const go = (ns, extra = {}) => show(ns, [extra.nav && { type: "nav", id: extra.nav }, extra.objection && { type: "objection", id: extra.objection }].filter(Boolean));
+  const goCalc = (blockId, c) => show({ ...state, calc: { ...(state.calc || {}), [blockId]: c } }, [], 400);
+  // The store figures (calc) belong to the whole meeting, so every move keeps them.
+  const at = (blockId, slideIdx, more = {}) => ({ phase: "live", calc: state.calc, blockId, slideIdx, objectionId: null, returnTo: null, videoPlaying: false, ...more });
+  const jump = (blockId) => { setTalk(null); setAlertQ(null); go(at(blockId, 0), { nav: blockId }); };
+  const returnFromObjection = () => { const r = state.returnTo; setTalk(null); go(at(r.blockId, r.slideIdx), { nav: r.blockId }); };
   const next = () => {
     if (state.slideIdx < curSlides.length - 1) return go({ ...state, slideIdx: state.slideIdx + 1, videoPlaying: false });
     if (state.objectionId) return returnFromObjection();
@@ -97,11 +119,12 @@ export default function AsmSession() {
   const openObjection = (o) => {
     setPanel(null); setAlertQ(null);
     setTalk({ q: tr(o.question, lang), points: o.talking_points });
-    if (!o.answer_block_id || !byId[o.answer_block_id]) { api("sess.state", { code, state, objection: o.id }).catch(() => {}); return; }
-    go({ phase: "live", blockId: o.answer_block_id, slideIdx: 0, objectionId: o.id, returnTo: state.objectionId ? state.returnTo : { blockId: state.blockId, slideIdx: state.slideIdx }, videoPlaying: false }, { nav: o.answer_block_id, objection: o.id });
+    if (!o.answer_block_id || !byId[o.answer_block_id]) { go(state, { objection: o.id }); return; }
+    go(at(o.answer_block_id, 0, { objectionId: o.id, returnTo: state.objectionId ? state.returnTo : { blockId: state.blockId, slideIdx: state.slideIdx } }), { nav: o.answer_block_id, objection: o.id });
   };
   const end = async (outcome) => {
-    const ns = { ...state, phase: "ended" };
+    if (!(await sync.drain())) return toast("No connection. The meeting will stay open, so try again in a moment.", true);
+    const ns = { ...state, phase: "ended", v: (state.v || 0) + 1 };
     const r = await run(() => api("sess.end", { code, outcome, note }));
     if (r) { broadcast(ns, false); setPanel(null); await load(); }
   };
@@ -121,7 +144,7 @@ export default function AsmSession() {
   // ================= created: share =================
   if (s.status === "created") {
     const msg = `Hello ${s.prospect_name}, here is your SuperK meeting link: ${link}`;
-    const wa = `https://wa.me/${phoneDigits(s.prospect_phone)}?text=${encodeURIComponent(msg)}`;
+    const wa = `https://wa.me/${waNumber(s.prospect_phone)}?text=${encodeURIComponent(msg)}`;
     return (
       <>
         <TopBar links={links} />
@@ -141,14 +164,28 @@ export default function AsmSession() {
             <div className="col" style={{ width: 340, maxWidth: "100%" }}>
               <div className="card col" style={{ gap: 8 }}>
                 <div className="xs muted" style={{ fontWeight: 700, letterSpacing: ".04em" }}>LIVE STATUS</div>
-                <div className="row"><span className={"dot " + (peer.here ? "" : "off")} /><b>{peer.here ? "Prospect opened the link" : "Waiting for the prospect to open the link"}</b></div>
-                {peer.here && peer.n ? <><div className="small muted">Quiz question {Math.min(peer.i + 1, peer.n)} of {peer.n}</div><div className="progress"><i style={{ width: ((peer.i + 1) / peer.n) * 100 + "%" }} /></div></> : null}
+                <div className="row"><span className={"dot " + (here.length ? "" : "off")} /><b>{here.length ? "Prospect opened the link" : "Waiting for the prospect to open the link"}</b></div>
+                {here.length > 0 && peer.n ? <><div className="small muted">Quiz question {Math.min(peer.i + 1, peer.n)} of {peer.n}</div><div className="progress"><i style={{ width: ((peer.i + 1) / peer.n) * 100 + "%" }} /></div></> : null}
               </div>
               <div className="card small muted">The link keeps working for 7 days after the meeting, so the prospect can show their family.</div>
-              <button className="btn dark lg" style={{ height: 52, fontSize: 15 }} onClick={load}>Check quiz status</button>
+              <div className="card col" style={{ gap: 10 }}>
+                <b>No phone, no signal, or they'd rather not?</b>
+                <button className="btn" onClick={() => setPanel("quiz")}>Fill in the quiz together</button>
+                <button className="btn" onClick={() => setPanel("skip")}>Start without the quiz</button>
+              </div>
             </div>
           </div>
         </main>
+        {panel === "skip" && <Confirm text="Start without the quiz? Topics will follow the standard order, and their quiz closes." yes="Start meeting" onYes={() => { setPanel(null); start(); }} onNo={() => setPanel(null)} />}
+        {panel === "quiz" && (
+          <div className="overlay" style={{ overflow: "auto" }}>
+            <div className="phone" style={{ width: "100%" }}>
+              <div className="row" style={{ padding: "12px 20px 0" }}><button className="btn sm right" onClick={() => setPanel(null)}>Close</button></div>
+              <QuizFlow assisted name={s.prospect_name} questions={snap.questions} languages={snap.presentation.languages}
+                onSubmit={async (answers, language) => { await api("sess.submitQuiz", { code, answers, lang: language, consent: true }); setPanel(null); await load(); }} />
+            </div>
+          </div>
+        )}
         {toastNode}
       </>
     );
@@ -214,6 +251,14 @@ export default function AsmSession() {
   if (s.status === "live") {
     const idx = order.indexOf(state.blockId);
     const isVideo = slide?.type === "video";
+    const awake = here.filter((d) => d.mode !== "away");
+    const browsing = awake.find((d) => d.mode === "browsing");
+    const more = here.length > 1 ? ` · ${here.length} devices` : "";
+    const [dot, watching] = sync.offline ? ["off", "You're offline"]
+      : !here.length ? ["off", "Not connected"]
+      : !awake.length ? ["warn", "Slides not on their screen" + more]
+      : browsing ? ["warn", `Browsing: ${byId[browsing.blockId]?.name || "another topic"}${more}`]
+      : ["", "Following" + more];
     return (
       <>
         <TopBar links={links} />
@@ -224,11 +269,12 @@ export default function AsmSession() {
           </nav>
           <main className="grow col" style={{ padding: "16px 20px 40px", gap: 12 }}>
             <div className="row wrap">
-              <b>{s.prospect_name}</b><span className="row small"><span className="dot" /> following</span>
+              <b>{s.prospect_name}</b><span className="row small" style={{ gap: 6 }} role="status"><span className={"dot " + dot} />{watching}</span>
               <span className="row small right" style={{ gap: 8 }}><button className={"switch " + (s.browse_allowed ? "on" : "")} role="switch" aria-checked={!!s.browse_allowed} aria-label="Let the prospect browse on their own" onClick={() => setBrowse(!s.browse_allowed)}><i /></button>{s.browse_allowed ? "Prospect can browse" : "Prospect follows me"}</span>
               <button className="btn" onClick={() => setPanel("objections")}>Objections</button>
               <button className="btn dark" onClick={() => setPanel("end")}>End meeting</button>
             </div>
+            {sync.offline && <div className="err">No connection. Keep going: your current slide goes to the prospect as soon as the signal is back.</div>}
             {(alertQ || lastQuestion) && alertQ && (
               <div className="row" style={{ padding: "10px 14px", borderRadius: 10, background: "#FEF2F2", border: "1px solid #FCA5A5" }}>
                 <span className="pill" style={{ background: "var(--red)", color: "#fff" }}>Question</span>
@@ -300,6 +346,7 @@ export default function AsmSession() {
       <TopBar links={links} />
       <main className="page col" style={{ gap: 16, maxWidth: 860 }}>
         <div className="row wrap">{header}
+          {!s.consent_at && <span className="pill">No consent recorded</span>}
           <span className={"pill " + (s.outcome === "interested" ? "teal" : s.outcome === "not_interested" ? "red" : "")}>{OUT.find((o) => o[0] === s.outcome)?.[1]}</span></div>
         {reopens.length > 0 && <div className="ok"><b>Family viewing alert.</b> The link was opened {reopens.length} time{reopens.length > 1 ? "s" : ""} after the meeting (latest {new Date(reopens.at(-1).created_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}).{Object.keys(viewSecs).length ? " They looked at: " + Object.entries(viewSecs).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${byId[k]?.name || "a topic"} (${fmtMins(v)})`).join(", ") + "." : ""} A good moment for a call.</div>}
         <div className="grid2">

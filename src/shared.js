@@ -84,4 +84,5 @@ export const fmtInr = (n) => {
 export const fmtNum = (n) => (Number.isFinite(n) ? new Intl.NumberFormat("en-IN", { maximumFractionDigits: 1 }).format(n) : "–");
 export const fmtMins = (s) => (s >= 60 ? Math.round(s / 60) + " min" : s + " s");
 export const rid = () => "o" + Math.random().toString(36).slice(2, 8);
-export const phoneDigits = (p) => String(p || "").replace(/[^0-9]/g, "");
+// WhatsApp links need the country code; a plain 10-digit number is Indian.
+export const waNumber = (p) => { const d = String(p || "").replace(/[^0-9]/g, "").replace(/^0+/, ""); return d.length === 10 ? "91" + d : d; };

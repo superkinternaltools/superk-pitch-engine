@@ -6,9 +6,24 @@ import QuizFlow from "../quiz.jsx";
 import { slidesFor } from "../shared.js";
 
 const L = {
-  en: { follow: "Following your area manager", browse: "Browsing on your own", ready: "Your meeting is ready", readyText: "We'll start with what you said matters most. Your area manager will begin in a moment.", ask: "I have a question", asked: "Sent. Your area manager will answer this shortly.", live: "Back to live", blocks: "All topics", expired: "This link has expired", expiredText: "Please ask your SuperK area manager for a new link.", thanks: "Thank you for meeting us", rate: "How clear was this meeting?", notClear: "Not clear", veryClear: "Very clear", more: "What else would you like to know? (optional)", send: "Send", recap: "Your SuperK meeting", recapText: "Share this link with your family. It works for 7 days after the meeting.", prev: "Previous", next: "Next", offline: "Weak signal. Your slides are saved on this phone.", waiting: "Waiting for your area manager to start", notFound: "Meeting not found", close: "Close" },
+  en: { follow: "Following your area manager", browse: "Browsing on your own", ready: "Your meeting is ready", readyText: "We'll start with what you said matters most. Your area manager will begin in a moment.", ask: "I have a question", asked: "Sent. Your area manager will answer this shortly.", live: "Back to live", blocks: "All topics", expired: "This link has expired", expiredText: "Please ask your SuperK area manager for a new link.", thanks: "Thank you for meeting us", rate: "How clear was this meeting?", notClear: "Not clear", veryClear: "Very clear", more: "What else would you like to know? (optional)", send: "Send", recap: "Your SuperK meeting", recapText: "Share this link with your family. It works for 7 days after the meeting.", prev: "Previous", next: "Next", offline: "Weak signal. Your slides are saved on this phone.", waiting: "Waiting for your area manager to start", notFound: "Meeting not found", close: "Close", turn: "Turn your phone sideways for a bigger slide.", full: "Full screen", exitFull: "Exit full screen" },
   te: { follow: "మీ ఏరియా మేనేజర్‌ను అనుసరిస్తున్నారు", browse: "మీరే చూస్తున్నారు", ready: "మీ సమావేశం సిద్ధంగా ఉంది", readyText: "మీకు ఏది ముఖ్యమని చెప్పారో దానితో ప్రారంభిస్తాం. మీ ఏరియా మేనేజర్ కొద్దిసేపటిలో మొదలుపెడతారు.", ask: "నాకు ఒక ప్రశ్న ఉంది", asked: "పంపబడింది. మీ ఏరియా మేనేజర్ త్వరలో సమాధానం ఇస్తారు.", live: "లైవ్‌కు తిరిగి", blocks: "అన్ని అంశాలు", expired: "ఈ లింక్ గడువు ముగిసింది", expiredText: "దయచేసి కొత్త లింక్ కోసం మీ SuperK ఏరియా మేనేజర్‌ను అడగండి.", thanks: "మమ్మల్ని కలిసినందుకు ధన్యవాదాలు", rate: "ఈ సమావేశం ఎంత స్పష్టంగా ఉంది?", notClear: "స్పష్టంగా లేదు", veryClear: "చాలా స్పష్టం", more: "మీరు ఇంకా ఏమి తెలుసుకోవాలనుకుంటున్నారు? (ఐచ్ఛికం)", send: "పంపు", recap: "మీ SuperK సమావేశం", recapText: "దీన్ని మీ కుటుంబంతో పంచుకోండి. ఈ లింక్ సమావేశం తర్వాత 7 రోజులు పనిచేస్తుంది.", prev: "మునుపటి", next: "తదుపరి", offline: "సిగ్నల్ బలహీనం. మీ స్లైడ్‌లు ఈ ఫోన్‌లో సేవ్ అయ్యాయి.", waiting: "మీ ఏరియా మేనేజర్ ప్రారంభించడానికి వేచి ఉంది", notFound: "సమావేశం కనపడలేదు", close: "మూసివేయి" },
 };
+
+// Full wording normally, a symbol where the slide fills the screen.
+const Label = ({ long, short }) => <><span className="long">{long}</span><span className="short" aria-hidden="true">{short}</span></>;
+
+// The slide takes the whole screen on a phone held sideways, or after tapping Full screen.
+function useImmersive() {
+  const q = "(orientation: landscape) and (max-height: 500px)";
+  const [on, setOn] = useState({ turned: matchMedia(q).matches, full: !!document.fullscreenElement });
+  useEffect(() => {
+    const m = matchMedia(q), h = () => setOn({ turned: m.matches, full: !!document.fullscreenElement });
+    m.addEventListener("change", h); document.addEventListener("fullscreenchange", h);
+    return () => { m.removeEventListener("change", h); document.removeEventListener("fullscreenchange", h); };
+  }, []);
+  return [on.turned || on.full, on.full];
+}
 
 export default function Prospect() {
   const { code } = useParams();
@@ -27,43 +42,63 @@ export default function Prospect() {
   const chan = useRef(null);
   const attended = useRef(sessionStorage.getItem("sk_att_" + code) === "1");
   const watch = useRef({ id: null, since: Date.now(), secs: {} });
+  const device = useRef(Math.random().toString(36).slice(2, 10));
+  const [joined, setJoined] = useState(false);
+  const statusRef = useRef("");
+  const [immersive, isFull] = useImmersive();
   const lang = v?.lang || "en";
-  const t = L[lang] || L.en;
+  const t = { ...L.en, ...L[lang] };
+  // Ignore a position older than the one on screen (a slow poll can arrive after a newer live message).
+  const moveTo = useCallback((ns) => setState((cur) => ((ns?.v || 0) < (cur?.v || 0) ? cur : ns || {})), []);
 
   const load = useCallback(async (reopen) => {
     try {
       const r = await api("pub.get", { code, reopen: !!reopen && !attended.current, ua: navigator.userAgent });
-      setV(r); setState(r.state || {}); setBrowseOK(r.browse_allowed);
+      setV(r); moveTo(r.state); setBrowseOK(r.browse_allowed);
       return r;
     } catch (e) { setErr(e.message); }
-  }, [code]);
+  }, [code, moveTo]);
 
   useEffect(() => { load(true); }, [load]);
 
   // Realtime: the area manager's screen moves ours. Polling below covers a dropped connection.
   useEffect(() => {
     const ch = supabase.channel("session-" + code, { config: { broadcast: { self: false } } });
-    ch.on("broadcast", { event: "state" }, ({ payload }) => { setState(payload.state); setBrowseOK(!!payload.browse); if (payload.state?.phase === "ended") load(); })
-      .subscribe((s) => { if (s === "SUBSCRIBED") ch.send({ type: "broadcast", event: "hello", payload: {} }); });
+    ch.on("broadcast", { event: "state" }, ({ payload }) => { moveTo(payload.state); setBrowseOK(!!payload.browse); if (payload.state?.phase && payload.state.phase !== statusRef.current) load(); })
+      .subscribe((s) => { setJoined(s === "SUBSCRIBED"); if (s === "SUBSCRIBED") ch.send({ type: "broadcast", event: "hello", payload: {} }); });
     chan.current = ch;
-    return () => { supabase.removeChannel(ch); };
-  }, [code, load]);
+    return () => { setJoined(false); supabase.removeChannel(ch); };
+  }, [code, load, moveTo]);
 
-  const statusRef = useRef("");
   statusRef.current = v?.status;
   useEffect(() => {
     const id = setInterval(async () => {
       try {
         const p = await api("pub.poll", { code });
         setOffline(false);
-        setState(p.state || {}); setBrowseOK(p.browse_allowed);
+        moveTo(p.state); setBrowseOK(p.browse_allowed);
         if (p.status !== statusRef.current) load();
       } catch { setOffline(true); }
     }, 4000);
     const on = () => setOffline(false), off = () => setOffline(true);
     window.addEventListener("online", on); window.addEventListener("offline", off);
     return () => { clearInterval(id); window.removeEventListener("online", on); window.removeEventListener("offline", off); };
-  }, [code, load]);
+  }, [code, load, moveTo]);
+
+  // Tell the area manager what this device is showing.
+  const mode = browseOK && local ? "browsing" : "following";
+  const shown = (browseOK && local ? local : state).blockId;
+  useEffect(() => { if (!browseOK) setLocal(null); }, [browseOK]);
+  useEffect(() => {
+    if (!v?.status || !joined) return;
+    const say = (event, more) => { chan.current?.send({ type: "broadcast", event, payload: { id: device.current, ...more } }); };
+    const tell = () => say("status", { mode: document.visibilityState === "hidden" ? "away" : mode, blockId: shown });
+    const bye = () => say("bye");
+    tell();
+    const id = setInterval(tell, 4000);
+    document.addEventListener("visibilitychange", tell); window.addEventListener("pagehide", bye);
+    return () => { clearInterval(id); document.removeEventListener("visibilitychange", tell); window.removeEventListener("pagehide", bye); };
+  }, [v?.status, joined, mode, shown]);
 
   // Save the slides on this phone once the quiz is done.
   useEffect(() => {
@@ -106,10 +141,14 @@ export default function Prospect() {
     setRated(true);
   };
 
+  const stage = (b) => (b?.kind === "slides" ? (immersive ? "stage immersive " : "stage ") : b ? "wide " : "");
+  const fullButton = document.fullscreenEnabled && (
+    <button className="btn full" onClick={() => (isFull ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {})}><Label long={isFull ? t.exitFull : t.full} short={isFull ? "✕" : "⛶"} /></button>
+  );
   const head = (
     <>
       <div className="phone-head"><img src={LOGO} alt="SuperK" /></div>
-      {v && v.status === "live" && <div style={{ padding: "8px 16px 0" }}><span className={"pill " + (local && browseOK ? "" : "teal")}>{local && browseOK ? t.browse : t.follow}</span></div>}
+      {v && v.status === "live" && <div className="live-pill"><span className={"pill " + (local && browseOK ? "" : "teal")}>{local && browseOK ? t.browse : t.follow}</span></div>}
     </>
   );
   const offlineBar = offline && <div style={{ background: "#FEF3C7", padding: "8px 14px", fontSize: 13, fontWeight: 600 }} role="status">{t.offline}</div>;
@@ -123,7 +162,10 @@ export default function Prospect() {
     <div className="phone">{head}{offlineBar}
       <QuizFlow name={v.prospect_name} questions={v.questions} languages={v.presentation.languages}
         onProgress={(i, n) => chan.current?.send({ type: "broadcast", event: "progress", payload: { i, n } })}
-        onSubmit={async (answers, language) => { await api("pub.submit", { code, answers, lang: language, consent: true }); await load(); chan.current?.send({ type: "broadcast", event: "progress", payload: { done: true } }); }} />
+        onSubmit={async (answers, language) => {
+          try { await api("pub.submit", { code, answers, lang: language, consent: true }); }
+          catch (e) { const r = await load(); if (!r || r.status === "created") throw e; return; } // the area manager already started
+          await load(); chan.current?.send({ type: "broadcast", event: "progress", payload: { done: true } }); }} />
     </div>
   );
 
@@ -155,21 +197,24 @@ export default function Prospect() {
       const nb = v.blocks[bi + d]; if (nb) goLocal(nb.id, d < 0 ? Math.max(0, slidesFor(nb, lang).length - 1) : 0);
     };
     return (
-      <div className={"phone " + (lang === "te" ? "te" : "")}>{head}{offlineBar}
+      <div className={"phone " + stage(block) + (lang === "te" ? "te" : "")}>{head}{offlineBar}
         <div className="phone-body">
-          <div className="small" style={{ fontWeight: 700, color: "var(--teal-dark)" }}>{block?.name}{block?.kind === "slides" && slides.length > 1 ? ` · ${idx + 1} / ${slides.length}` : ""}</div>
-          <BlockView block={block} lang={lang} slideIdx={idx} playing={local ? undefined : state.videoPlaying} controls={!!local || !!browseOK} calcProps={block?.kind === "calculator" ? (local ? { initial: state.calc?.[block.id] } : { calc: state.calc?.[block.id] || {} }) : undefined} />
-          {block?.kind === "slides" && <div className="small muted">{browseOK ? "" : ""}</div>}
+          <div className="small slide-title">{block?.name}{block?.kind === "slides" && slides.length > 1 ? ` · ${idx + 1} / ${slides.length}` : ""}</div>
+          <BlockView key={block?.id} block={block} lang={lang} slideIdx={idx} playing={local ? undefined : state.videoPlaying} controls={!!local || !!browseOK} calcProps={block?.kind === "calculator" ? (local ? { initial: state.calc?.[block.id] } : { calc: state.calc?.[block.id] || {} }) : undefined} />
+          {block?.kind === "slides" && <div className="small muted turn-hint">{t.turn}</div>}
           {browseOK && (
-            <div className="row">
-              <button className="btn" onClick={() => step(-1)}>{t.prev}</button>
-              <button className="btn" onClick={() => setDrawer(true)}>{t.blocks}</button>
-              <button className="btn primary right" onClick={() => step(1)}>{t.next}</button>
+            <div className="row slide-nav">
+              <button className="btn" onClick={() => step(-1)}><Label long={t.prev} short="‹" /></button>
+              <button className="btn" onClick={() => setDrawer(true)}><Label long={t.blocks} short="☰" /></button>
+              <button className="btn primary right" onClick={() => step(1)}><Label long={t.next} short="›" /></button>
             </div>
           )}
-          {browseOK && local && <button className="btn" onClick={() => setLocal(null)}>{t.live}</button>}
-          {asked && <div className="ok" role="status">{t.asked}</div>}
-          <button className="btn lg" style={{ marginTop: "auto", borderColor: "var(--red)", color: "var(--red-ink)", borderWidth: 2 }} onClick={ask}>{t.ask}</button>
+          {browseOK && local && <button className="btn back-live" onClick={() => setLocal(null)}>{t.live}</button>}
+          {asked && <div className="ok asked" role="status">{t.asked}</div>}
+          <div className="slide-actions">
+            <button className="btn lg ask" onClick={ask}><Label long={t.ask} short="?" /></button>
+            {block?.kind === "slides" && fullButton}
+          </div>
         </div>
         {drawer && (
           <div className="overlay" style={{ alignItems: "flex-end" }} onClick={() => setDrawer(false)}>
@@ -205,9 +250,9 @@ export default function Prospect() {
   if (block) watching(block.id); else watching(null);
   const slides = block ? slidesFor(block, lang) : [];
   return (
-    <div className={"phone " + (lang === "te" ? "te" : "")}>{head}{offlineBar}
+    <div className={"phone " + stage(block) + (lang === "te" ? "te" : "")}>{head}{offlineBar}
       <div className="phone-body">
-        <h1 style={{ fontSize: 22 }}>{t.recap}</h1>
+        {!block && <h1 style={{ fontSize: 22 }}>{t.recap}</h1>}
         {!block && <>
           <div className="small muted">{t.recapText}</div>
           {v.blocks.map((b, i) => (
@@ -217,13 +262,15 @@ export default function Prospect() {
           ))}
         </>}
         {block && <>
-          <div className="small" style={{ fontWeight: 700, color: "var(--teal-dark)" }}>{block.name}{slides.length > 1 ? ` · ${recapBlock.i + 1} / ${slides.length}` : ""}</div>
-          <BlockView block={block} lang={lang} slideIdx={recapBlock.i} controls />
-          <div className="row">
-            <button className="btn" disabled={recapBlock.i === 0} onClick={() => setRecapBlock({ ...recapBlock, i: recapBlock.i - 1 })}>{t.prev}</button>
-            <button className="btn primary right" disabled={recapBlock.i >= slides.length - 1} onClick={() => setRecapBlock({ ...recapBlock, i: recapBlock.i + 1 })}>{t.next}</button>
+          <div className="small slide-title">{block.name}{slides.length > 1 ? ` · ${recapBlock.i + 1} / ${slides.length}` : ""}</div>
+          <BlockView key={block.id} block={block} lang={lang} slideIdx={recapBlock.i} controls calcProps={block.kind === "calculator" ? { initial: state.calc?.[block.id] } : undefined} />
+          {block.kind === "slides" && <div className="small muted turn-hint">{t.turn}</div>}
+          <div className="row slide-nav">
+            <button className="btn" disabled={recapBlock.i === 0} onClick={() => setRecapBlock({ ...recapBlock, i: recapBlock.i - 1 })}><Label long={t.prev} short="‹" /></button>
+            <button className="btn" onClick={() => setRecapBlock(null)}><Label long={t.blocks} short="☰" /></button>
+            <button className="btn primary right" disabled={recapBlock.i >= slides.length - 1} onClick={() => setRecapBlock({ ...recapBlock, i: recapBlock.i + 1 })}><Label long={t.next} short="›" /></button>
           </div>
-          <button className="btn" onClick={() => setRecapBlock(null)}>{t.blocks}</button>
+          {block.kind === "slides" && <div className="slide-actions">{fullButton}</div>}
         </>}
       </div>
     </div>

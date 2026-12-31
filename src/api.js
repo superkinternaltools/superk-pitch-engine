@@ -18,14 +18,15 @@ export async function api(action, data = {}, opts = {}) {
       headers: { "Content-Type": "application/json", apikey: SUPABASE_KEY },
       body: JSON.stringify({ action, token: getToken(), ...data }),
       keepalive: !!opts.keepalive,
+      signal: opts.timeout ? AbortSignal.timeout(opts.timeout) : undefined,
     });
   } catch {
-    throw new Error("No connection. Check your signal and try again.");
+    const e = new Error("No connection. Check your signal and try again."); e.retry = true; throw e;
   }
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 401 && getToken() && action !== "login") { setSession(null); location.href = "/login"; }
-    throw new Error(body.error || "Something went wrong");
+    const e = new Error(body.error || "Something went wrong"); e.retry = res.status >= 500; throw e;
   }
   return body;
 }
